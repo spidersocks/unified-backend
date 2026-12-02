@@ -86,15 +86,20 @@ def put_order(body: OrderBody) -> dict[str, Any]:
 
 
 @router.put("/routines/{key}")
-def put_routine(key: str, body: dict[str, Any]) -> dict[str, Any]:
+def put_routine(
+    key: str,
+    body: dict[str, Any],
+    after: str | None = None,
+) -> dict[str, Any]:
     payload = dict(body)
+    after_id = after if after is not None else payload.pop("insertAfter", None)
     if "id" not in payload:
         payload["id"] = key
     elif str(payload.get("id")).strip().lower() != key.strip().lower():
         # Allow update keyed by current id/name; body.id wins as identity.
         pass
     try:
-        return store.upsert_routine(payload)
+        return store.upsert_routine(payload, after_id=after_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 

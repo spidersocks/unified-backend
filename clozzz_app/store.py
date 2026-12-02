@@ -307,7 +307,9 @@ def find_routine(catalog: dict[str, Any], key: str) -> dict[str, Any] | None:
     return None
 
 
-def upsert_routine(routine: dict[str, Any]) -> dict[str, Any]:
+def upsert_routine(
+    routine: dict[str, Any], *, after_id: str | None = None
+) -> dict[str, Any]:
     with _LOCK:
         catalog = _read_or_seed()
         incoming = _normalize_catalog({"schemaVersion": 1, "routines": [routine]})["routines"][0]
@@ -325,7 +327,25 @@ def upsert_routine(routine: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(f"duplicate routine name: {incoming['name']}")
 
         if idx is None:
-            routines.append(incoming)
+            after_key = str(after_id or "").strip().lower()
+            anchor_idx = (
+                next(
+                    (
+                        i
+                        for i, r in enumerate(routines)
+                        if r["id"].lower() == after_key
+                        or r["name"].lower() == after_key
+                        or r["routineId"].lower() == after_key
+                    ),
+                    None,
+                )
+                if after_key
+                else None
+            )
+            if anchor_idx is not None:
+                routines.insert(anchor_idx + 1, incoming)
+            else:
+                routines.append(incoming)
         else:
             routines[idx] = incoming
 

@@ -6,7 +6,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from clozzz_app import store
+from clozzz_app import router, store
 
 
 def main() -> None:
@@ -73,10 +73,69 @@ def main() -> None:
             disk = json.loads(store.STORE_PATH.read_text(encoding="utf-8"))
             assert "deletedIds" in disk
             assert "demo" not in [r["id"].lower() for r in disk["routines"]]
+
+            # 7) Upserting with after_id inserts immediately after the source routine
+            seeded = store.reset_to_seed(include_deleted=True)
+            base_ids = [r["id"] for r in seeded["routines"]]
+            assert len(base_ids) >= 3, base_ids
+            copy_first = {
+                "id": "r99",
+                "name": "r99-copy-first",
+                "title": "Copy of First",
+                "routineId": "R99",
+                "space": ["Floor mat"],
+                "description": "Duplicate of first routine.",
+                "segments": [{"id": "s1", "label": "Breathe", "durationSec": 60}],
+            }
+            after_first = store.upsert_routine(copy_first, after_id=base_ids[0])
+            expected_ids = [base_ids[0], "r99", *base_ids[1:]]
+            assert [r["id"] for r in after_first["routines"]] == expected_ids
+            # Persists on disk in exact sibling order
+            reloaded_order = [r["id"] for r in store.get_catalog()["routines"]]
+            assert reloaded_order == expected_ids
+
+            # Updating existing routine keeps it in place even if after_id is passed
+            copy_first_updated = {**copy_first, "title": "Copy of First (edited)"}
+            after_update = store.upsert_routine(copy_first_updated, after_id=base_ids[-1])
+            assert [r["id"] for r in after_update["routines"]] == expected_ids
+
+            # Unknown after_id falls back gracefully to appending at bottom
+            copy_missing_anchor = {
+                "id": "r100",
+                "name": "r100-missing-anchor",
+                "title": "Orphan Copy",
+                "routineId": "R100",
+                "space": ["Bed"],
+                "description": "",
+                "segments": [{"id": "s1", "label": "Rest", "durationSec": 60}],
+            }
+            after_missing = store.upsert_routine(
+                copy_missing_anchor, after_id="does-not-exist"
+            )
+            assert [r["id"] for r in after_missing["routines"]] == [
+                *expected_ids,
+                "r100",
+            ]
+
+            # 8) Router PUT /routines/{key}?after=... threads after_id through
+            copy_middle = {
+                "id": "r101",
+                "name": "r101-copy-middle",
+                "title": "Copy of Second",
+                "routineId": "R101",
+                "space": ["Bed"],
+                "description": "",
+                "segments": [{"id": "s1", "label": "Stretch", "durationSec": 60}],
+            }
+            after_middle = router.put_routine(
+                "r101", copy_middle, after=base_ids[1]
+            )
+            mid_idx = [r["id"] for r in after_middle["routines"]].index(base_ids[1])
+            assert after_middle["routines"][mid_idx + 1]["id"] == "r101"
         finally:
             store.STORE_PATH = orig_path
 
-    print("ok: store persistence & tombstones")
+    print("ok: store persistence, tombstones & sibling-after-source insertion")
 
 
 if __name__ == "__main__":
