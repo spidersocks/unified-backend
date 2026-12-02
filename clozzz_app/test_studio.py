@@ -40,6 +40,25 @@ def main() -> None:
     pruned = studio.get_channel()
     assert pruned["activeRoutineId"] is None, pruned
 
+    # Power off persists and is preserved across channel updates
+    studio.set_channel(other)
+    off = studio.set_powered_off(True)
+    assert off["poweredOff"] is True
+    assert off["activeRoutineId"] == other
+    still_off = studio.set_channel(key)
+    assert still_off["poweredOff"] is True
+    assert still_off["activeRoutineId"] == key
+
+    studio._STATE["activeRoutineId"] = None
+    studio._STATE["poweredOff"] = False
+    studio._STATE["updatedAt"] = None
+    reloaded_off = studio.get_channel()
+    assert reloaded_off["poweredOff"] is True, reloaded_off
+    assert reloaded_off["activeRoutineId"] == key, reloaded_off
+
+    on = studio.set_powered_off(False)
+    assert on["poweredOff"] is False
+
     studio.set_channel(key)
     cleared = studio.clear_if_routine(key)
     assert cleared["activeRoutineId"] is None, cleared

@@ -29,6 +29,12 @@ class ChannelBody(BaseModel):
     routineId: str | None = None
 
 
+class PowerBody(BaseModel):
+    """Power off (blank/transparent) or power on the OBS overlay."""
+
+    poweredOff: bool
+
+
 def _require_live_token(
     x_clozzz_live_token: str | None,
     authorization: str | None,
@@ -134,18 +140,42 @@ def put_studio_channel(
         ) from e
 
 
+@router.put("/studio/power")
+def put_studio_power(
+    body: PowerBody,
+    x_clozzz_live_token: str | None = Header(default=None, alias="X-Clozzz-Live-Token"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Remote toggles OBS overlay power (blank/transparent when off; clean idle on wake)."""
+    _require_live_token(x_clozzz_live_token, authorization)
+    state = studio.set_powered_off(body.poweredOff)
+    rid = state.get("activeRoutineId")
+    snap = None
+    if rid:
+        try:
+            snap = live.reset_to_idle(rid)
+        except ValueError:
+            snap = None
+    return {
+        **state,
+        "live": snap,
+    }
+
+
 @router.get("/studio/display")
 def get_studio_display() -> dict[str, Any]:
     """
     One-poll payload for the open OBS display:
-    active channel + live-run snapshot (armed idle when a channel is set).
+    active channel + power state + live-run snapshot (armed idle when a channel is set).
     Never returns a deleted/missing routine id — prunes studio instead.
     """
     channel = studio.prune_missing_channel()
+    powered_off = bool(channel.get("poweredOff", False))
     rid = channel.get("activeRoutineId")
     if not rid:
         return {
             "activeRoutineId": None,
+            "poweredOff": powered_off,
             "updatedAt": channel.get("updatedAt"),
             "live": None,
             "routine": None,
@@ -156,6 +186,7 @@ def get_studio_display() -> dict[str, Any]:
         channel = studio.prune_missing_channel()
         return {
             "activeRoutineId": None,
+            "poweredOff": bool(channel.get("poweredOff", False)),
             "updatedAt": channel.get("updatedAt"),
             "live": None,
             "routine": None,
@@ -166,6 +197,7 @@ def get_studio_display() -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return {
         "activeRoutineId": routine["id"],
+        "poweredOff": powered_off,
         "updatedAt": channel.get("updatedAt"),
         "live": snap,
         "routine": {
@@ -175,8 +207,6 @@ def get_studio_display() -> dict[str, Any]:
             "introCountdownEnabled": bool(routine.get("introCountdownEnabled")),
             "introCountdownSec": routine.get("introCountdownSec"),
             "introCountdownMessage": str(routine.get("introCountdownMessage") or "").strip(),
-            "streamEndedEnabled": bool(routine.get("streamEndedEnabled")),
-            "streamEndedMessage": str(routine.get("streamEndedMessage") or "").strip(),
             "breaksEnabled": bool(routine.get("breaksEnabled")),
             "breakSec": routine.get("breakSec"),
             "timerSoundsEnabled": (

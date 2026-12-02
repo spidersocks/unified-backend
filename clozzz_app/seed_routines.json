@@ -34,9 +34,6 @@
       ],
       "introCountdownEnabled": true,
       "introCountdownSec": 1800,
-      "streamEndedEnabled": true,
-      "streamEndedSec": 3600,
-      "streamEndedMessage": "",
       "introCountdownMessage": "",
       "breaksEnabled": true,
       "breakSec": 10
@@ -94,9 +91,6 @@
       ],
       "introCountdownEnabled": true,
       "introCountdownSec": 1800,
-      "streamEndedEnabled": true,
-      "streamEndedSec": 3600,
-      "streamEndedMessage": "",
       "introCountdownMessage": "",
       "breaksEnabled": true,
       "breakSec": 10
@@ -159,9 +153,6 @@
       ],
       "introCountdownEnabled": true,
       "introCountdownSec": 1800,
-      "streamEndedEnabled": true,
-      "streamEndedSec": 3600,
-      "streamEndedMessage": "",
       "introCountdownMessage": "",
       "breaksEnabled": true,
       "breakSec": 10
@@ -219,9 +210,6 @@
       ],
       "introCountdownEnabled": true,
       "introCountdownSec": 1800,
-      "streamEndedEnabled": true,
-      "streamEndedSec": 3600,
-      "streamEndedMessage": "",
       "introCountdownMessage": "",
       "breaksEnabled": true,
       "breakSec": 10
@@ -284,9 +272,6 @@
       ],
       "introCountdownEnabled": true,
       "introCountdownSec": 1800,
-      "streamEndedEnabled": true,
-      "streamEndedSec": 3600,
-      "streamEndedMessage": "",
       "introCountdownMessage": "",
       "breaksEnabled": true,
       "breakSec": 10
@@ -344,9 +329,6 @@
       ],
       "introCountdownEnabled": true,
       "introCountdownSec": 1800,
-      "streamEndedEnabled": true,
-      "streamEndedSec": 3600,
-      "streamEndedMessage": "",
       "introCountdownMessage": "",
       "breaksEnabled": true,
       "breakSec": 10

@@ -131,11 +131,6 @@ def _normalize_catalog(data: dict[str, Any], *, stamp: bool = False) -> dict[str
         intro_sec = max(60, min(60 * 60, intro_sec))
         intro_message = str(routine.get("introCountdownMessage") or "").strip()
 
-        ended_enabled = bool(routine.get("streamEndedEnabled", False))
-        # Duration is not required from the editor; soft-cap ~1h for live auto-finish.
-        ended_sec = 3600
-        ended_message = str(routine.get("streamEndedMessage") or "").strip()
-
         breaks_enabled = bool(routine.get("breaksEnabled", False))
         try:
             break_sec = int(routine.get("breakSec", 10))
@@ -164,9 +159,6 @@ def _normalize_catalog(data: dict[str, Any], *, stamp: bool = False) -> dict[str
             "introCountdownEnabled": intro_enabled,
             "introCountdownSec": intro_sec,
             "introCountdownMessage": intro_message,
-            "streamEndedEnabled": ended_enabled,
-            "streamEndedSec": ended_sec,
-            "streamEndedMessage": ended_message,
             "breaksEnabled": breaks_enabled,
             "breakSec": break_sec,
             "timerSoundsEnabled": timer_sounds_enabled,

@@ -27,7 +27,6 @@ def main() -> None:
         _set_routine_flags(
             key,
             introCountdownEnabled=False,
-            streamEndedEnabled=False,
             breaksEnabled=False,
         )
 
@@ -35,7 +34,7 @@ def main() -> None:
         assert armed["status"] == "idle", armed
         assert armed["segmentCount"] >= 1
         assert "introCountdownEnabled" in armed
-        assert "streamEndedEnabled" in armed
+        assert "streamEndedEnabled" not in armed
         assert "breaksEnabled" in armed
         assert "breakSec" in armed
 
@@ -95,7 +94,6 @@ def main() -> None:
             key,
             introCountdownEnabled=True,
             introCountdownSec=90,
-            streamEndedEnabled=False,
         )
         intro = live.apply_command(key, "start")
         assert intro["status"] == "countdown"
@@ -110,7 +108,6 @@ def main() -> None:
             key,
             introCountdownEnabled=True,
             introCountdownSec=120,
-            streamEndedEnabled=False,
         )
         held_skip = live.apply_command(key, "skip_countdown")
         assert held_skip["status"] == "idle"
@@ -120,13 +117,11 @@ def main() -> None:
         assert started_after_hold["status"] == "running"
         assert started_after_hold["chromeVisible"] is True
 
-        # Stream-ended graphic after finish (indefinite / soft-cap; remote dismiss)
+        # Last exercise finish → logo-only done (NEVER auto-enter stream_ended)
         live.apply_command(key, "restart")
         _set_routine_flags(
             key,
             introCountdownEnabled=False,
-            streamEndedEnabled=True,
-            streamEndedMessage="Thanks for joining",
         )
         live.apply_command(key, "start")
         run = live._RUNS[key.lower()]
@@ -136,24 +131,36 @@ def main() -> None:
         run["segments"][-1]["durationSec"] = 1
         run["segmentStartedAtMs"] = live._now_ms() - 2000
         live._advance_if_needed(run)
-        assert run["status"] == "stream_ended"
+        assert run["status"] == "done", run
         assert run["chromeVisible"] is False
-        assert run["streamEndedDurationSec"] == live.STREAM_ENDED_SOFT_CAP_SEC
-        assert run["streamEndedMessage"] == "Thanks for joining"
+
+        # Remote-triggered end-of-stream countdown
+        ended = live.apply_command(key, "start_stream_ended")
+        assert ended["status"] == "stream_ended"
+        assert ended["chromeVisible"] is False
+        assert ended["streamEndedDurationSec"] == live.STREAM_ENDED_SOFT_CAP_SEC
+        assert ended["streamEndedStartedAtMs"] is not None
         dismissed = live.apply_command(key, "skip_stream_ended")
         assert dismissed["status"] == "done"
-        assert dismissed["chromeVisible"] is True
+        assert dismissed["chromeVisible"] is False
 
-        # Schema round-trip for new fields
+        # Schema round-trip strips legacy streamEnded* fields cleanly
         sample = store.get_catalog()["routines"][0]
-        normalized = store._normalize_catalog({"schemaVersion": 1, "routines": [sample]})
+        legacy = {
+            **sample,
+            "streamEndedEnabled": True,
+            "streamEndedSec": 3600,
+            "streamEndedMessage": "Thanks",
+        }
+        normalized = store._normalize_catalog({"schemaVersion": 1, "routines": [legacy]})
         r0 = normalized["routines"][0]
         assert r0["introCountdownSec"] >= 60
-        assert r0["streamEndedSec"] == 3600
         assert isinstance(r0["space"], list)
         assert "introCountdownMessage" in r0
         assert isinstance(r0["introCountdownEnabled"], bool)
-        assert isinstance(r0["streamEndedEnabled"], bool)
+        assert "streamEndedEnabled" not in r0
+        assert "streamEndedSec" not in r0
+        assert "streamEndedMessage" not in r0
 
         # Space migrate + intro message persist
         _set_routine_flags(
@@ -181,7 +188,6 @@ def main() -> None:
             key,
             introCountdownEnabled=True,
             introCountdownSec=600,
-            streamEndedEnabled=False,
         )
         synced = live.get_or_arm(key)
         assert synced["introCountdownEnabled"] is True, synced
@@ -189,7 +195,7 @@ def main() -> None:
         assert synced["countdownDurationSec"] == 600, synced
         assert synced["status"] == "idle"
 
-        # Cue audio prefs via remote command; survive restart
+        # Cue audio prefs via remote command; survive restart & reset_to_idle
         cued = live.apply_command(
             key, "set_cue_audio", cue_volume=0.4, cue_muted=True
         )
@@ -198,13 +204,18 @@ def main() -> None:
         after_audio = live.apply_command(key, "restart")
         assert after_audio["cueVolume"] == 0.4
         assert after_audio["cueMuted"] is True
+        after_reset = live.reset_to_idle(key)
+        assert after_reset is not None
+        assert after_reset["status"] == "idle"
+        assert after_reset["cueVolume"] == 0.4
+        assert after_reset["cueMuted"] is True
+        assert after_reset["revision"] > after_audio["revision"]
 
         # Breaks between exercises: expire → break → finish / skip / pause
         live.apply_command(key, "restart")
         _set_routine_flags(
             key,
             introCountdownEnabled=False,
-            streamEndedEnabled=False,
             breaksEnabled=True,
             breakSec=10,
         )

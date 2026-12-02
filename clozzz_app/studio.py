@@ -25,7 +25,11 @@ STUDIO_PATH = Path(
 )
 
 # In-memory mirror so reads stay cheap and survive brief write failures.
-_STATE: dict[str, Any] = {"activeRoutineId": None, "updatedAt": None}
+_STATE: dict[str, Any] = {
+    "activeRoutineId": None,
+    "poweredOff": False,
+    "updatedAt": None,
+}
 
 
 def _utc_now() -> str:
@@ -39,19 +43,20 @@ def _normalize(raw: dict[str, Any] | None) -> dict[str, Any]:
         rid = str(rid).strip() or None
     return {
         "activeRoutineId": rid,
+        "poweredOff": bool(data.get("poweredOff", False)),
         "updatedAt": str(data.get("updatedAt") or "") or None,
     }
 
 
 def _read_disk() -> dict[str, Any]:
     if not STUDIO_PATH.is_file():
-        return {"activeRoutineId": None, "updatedAt": None}
+        return {"activeRoutineId": None, "poweredOff": False, "updatedAt": None}
     try:
         raw = json.loads(STUDIO_PATH.read_text(encoding="utf-8"))
         return _normalize(raw)
     except Exception as e:
         print(f"[CLOZZZ] Failed to read studio state: {e}", flush=True)
-        return {"activeRoutineId": None, "updatedAt": None}
+        return {"activeRoutineId": None, "poweredOff": False, "updatedAt": None}
 
 
 def _write_disk(state: dict[str, Any]) -> None:
@@ -73,14 +78,27 @@ def _ensure_loaded() -> None:
         return
     disk = _read_disk()
     _STATE["activeRoutineId"] = disk.get("activeRoutineId")
+    _STATE["poweredOff"] = bool(disk.get("poweredOff", False))
     _STATE["updatedAt"] = disk.get("updatedAt")
 
 
 def _snapshot() -> dict[str, Any]:
     return {
         "activeRoutineId": _STATE.get("activeRoutineId"),
+        "poweredOff": bool(_STATE.get("poweredOff", False)),
         "updatedAt": _STATE.get("updatedAt"),
     }
+
+
+def set_powered_off(powered_off: bool) -> dict[str, Any]:
+    """Power off (blank/transparent OBS overlay) or power back on."""
+    with _LOCK:
+        _ensure_loaded()
+        _STATE["poweredOff"] = bool(powered_off)
+        _STATE["updatedAt"] = _utc_now()
+        out = _snapshot()
+        _write_disk(out)
+        return dict(out)
 
 
 def _clear_locked() -> dict[str, Any]:

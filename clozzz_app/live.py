@@ -31,6 +31,7 @@ COMMANDS = frozenset(
         "restart",
         "start_countdown",
         "skip_countdown",
+        "start_stream_ended",
         "skip_stream_ended",
         "hide_chrome",
         "show_chrome",
@@ -38,7 +39,7 @@ COMMANDS = frozenset(
     }
 )
 
-DEFAULT_CUE_VOLUME = 0.75
+DEFAULT_CUE_VOLUME = 0.65
 
 
 def _now_ms() -> int:
@@ -81,8 +82,6 @@ def _routine_flags(routine: dict[str, Any]) -> dict[str, Any]:
         intro_sec = DEFAULT_COUNTDOWN_SEC
     # Pre-stream countdown floor ≥1 minute
     intro_sec = max(60, min(60 * 60, intro_sec))
-    # Stream ended runs indefinitely from the editor's POV; soft-cap ~1h internally.
-    ended_sec = STREAM_ENDED_SOFT_CAP_SEC
     try:
         break_sec = int(routine.get("breakSec") or DEFAULT_BREAK_SEC)
     except (TypeError, ValueError):
@@ -99,9 +98,6 @@ def _routine_flags(routine: dict[str, Any]) -> dict[str, Any]:
         "introCountdownEnabled": bool(routine.get("introCountdownEnabled", False)),
         "introCountdownSec": intro_sec,
         "introCountdownMessage": str(routine.get("introCountdownMessage") or "").strip(),
-        "streamEndedEnabled": bool(routine.get("streamEndedEnabled", False)),
-        "streamEndedSec": ended_sec,
-        "streamEndedMessage": str(routine.get("streamEndedMessage") or "").strip(),
         "breaksEnabled": bool(routine.get("breaksEnabled", False)),
         "breakSec": break_sec,
         "timerSoundsEnabled": timer_sounds,
@@ -137,7 +133,7 @@ def _new_idle(routine: dict[str, Any]) -> dict[str, Any]:
         "countdownPausedRemainingMs": None,
         "introConsumed": False,
         "streamEndedStartedAtMs": None,
-        "streamEndedDurationSec": flags["streamEndedSec"],
+        "streamEndedDurationSec": STREAM_ENDED_SOFT_CAP_SEC,
         "breakDurationSec": flags["breakSec"],
         "breakStartedAtMs": None,
         "breakPausedRemainingMs": None,
@@ -164,7 +160,7 @@ def _replace_idle(routine: dict[str, Any], prev: dict[str, Any] | None) -> dict[
 
 def _sync_flags_from_routine(run: dict[str, Any], routine: dict[str, Any]) -> None:
     """
-    Keep intro/end flags aligned with the routine catalog.
+    Keep intro/break/sound flags aligned with the routine catalog.
 
     In-memory runs outlive editor toggles; without this, OBS never sees a
     newly enabled pre-stream countdown until Restart (or process restart).
@@ -173,10 +169,6 @@ def _sync_flags_from_routine(run: dict[str, Any], routine: dict[str, Any]) -> No
     run["introCountdownEnabled"] = flags["introCountdownEnabled"]
     run["introCountdownSec"] = flags["introCountdownSec"]
     run["introCountdownMessage"] = flags["introCountdownMessage"]
-    run["streamEndedEnabled"] = flags["streamEndedEnabled"]
-    run["streamEndedSec"] = flags["streamEndedSec"]
-    run["streamEndedMessage"] = flags["streamEndedMessage"]
-    run["streamEndedDurationSec"] = flags["streamEndedSec"]
     run["breaksEnabled"] = flags["breaksEnabled"]
     run["breakSec"] = flags["breakSec"]
     run["timerSoundsEnabled"] = flags["timerSoundsEnabled"]
@@ -212,10 +204,7 @@ def _public(run: dict[str, Any]) -> dict[str, Any]:
     out.setdefault("introCountdownSec", DEFAULT_COUNTDOWN_SEC)
     out.setdefault("introCountdownMessage", "")
     out.setdefault("introConsumed", False)
-    out.setdefault("streamEndedEnabled", False)
-    out.setdefault("streamEndedSec", STREAM_ENDED_SOFT_CAP_SEC)
     out.setdefault("streamEndedDurationSec", STREAM_ENDED_SOFT_CAP_SEC)
-    out.setdefault("streamEndedMessage", "")
     out.setdefault("breaksEnabled", False)
     out.setdefault("breakSec", DEFAULT_BREAK_SEC)
     out.setdefault("breakDurationSec", DEFAULT_BREAK_SEC)
@@ -262,11 +251,14 @@ def _enter_stream_ended(run: dict[str, Any], *, now: int | None = None) -> None:
         now = _now_ms()
     dur = STREAM_ENDED_SOFT_CAP_SEC
     run["status"] = "stream_ended"
-    run["streamEndedSec"] = dur
     run["streamEndedDurationSec"] = dur
     run["streamEndedStartedAtMs"] = now
     run["segmentStartedAtMs"] = None
     run["pausedRemainingMs"] = 0
+    run["countdownStartedAtMs"] = None
+    run["countdownPausedRemainingMs"] = None
+    run["breakStartedAtMs"] = None
+    run["breakPausedRemainingMs"] = None
     run["chromeVisible"] = False
 
 
@@ -275,19 +267,19 @@ def _finish_stream_ended(run: dict[str, Any]) -> None:
     run["streamEndedStartedAtMs"] = None
     run["segmentStartedAtMs"] = None
     run["pausedRemainingMs"] = 0
-    run["chromeVisible"] = True
+    run["chromeVisible"] = False
 
 
 def _mark_done(run: dict[str, Any], *, now: int | None = None) -> None:
-    if run.get("streamEndedEnabled"):
-        _enter_stream_ended(run, now=now)
-    else:
-        run["status"] = "done"
-        run["segmentStartedAtMs"] = None
-        run["pausedRemainingMs"] = 0
-        run["streamEndedStartedAtMs"] = None
+    """Last exercise ended → logo-only done (never auto-enter stream_ended)."""
+    del now
+    run["status"] = "done"
+    run["segmentStartedAtMs"] = None
+    run["pausedRemainingMs"] = 0
+    run["streamEndedStartedAtMs"] = None
     run["breakStartedAtMs"] = None
     run["breakPausedRemainingMs"] = None
+    run["chromeVisible"] = False
 
 
 def _enter_break(
@@ -483,6 +475,20 @@ def get_run(key: str) -> dict[str, Any] | None:
         return _public(existing)
 
 
+def reset_to_idle(key: str) -> dict[str, Any] | None:
+    """Reset routine run to clean idle (preserves cue audio + monotonic revision)."""
+    catalog = store.get_catalog()
+    routine = store.find_routine(catalog, key)
+    if not routine:
+        return None
+    rid = routine["id"]
+    with _LOCK:
+        prev = _RUNS.get(rid.lower())
+        run = _replace_idle(routine, prev)
+        _RUNS[rid.lower()] = run
+        return _public(run)
+
+
 def apply_command(
     key: str,
     command: str,
@@ -562,6 +568,11 @@ def apply_command(
             if status != "countdown" and not intro_held:
                 return _public(run)
             _finish_countdown(run)
+            _bump(run)
+            return _public(run)
+
+        if command == "start_stream_ended":
+            _enter_stream_ended(run, now=now)
             _bump(run)
             return _public(run)
 
@@ -740,6 +751,7 @@ def apply_command(
                 run["pausedRemainingMs"] = segments[idx]["durationSec"] * 1000
                 run["breakStartedAtMs"] = None
                 run["breakPausedRemainingMs"] = None
+                run["chromeVisible"] = True
                 _bump(run)
                 return _public(run)
             # Break sits before upcoming exercise at segmentIndex — back restarts
