@@ -3,16 +3,31 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from pathlib import Path
 
-from clozzz_app import live, router, store
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from clozzz_app import live, router, store, studio
 
 
 def main() -> None:
     orig_path = store.STORE_PATH
+    orig_studio_path = studio.STUDIO_PATH
+    orig_studio_state = dict(studio._STATE)
+    orig_live_token = os.environ.get("CLOZZZ_LIVE_TOKEN")
+    orig_overlay_pw = os.environ.get("CLOZZZ_OVERLAY_PASSWORD")
+    studio_existed_before = orig_studio_path.exists()
     with tempfile.TemporaryDirectory() as tmp:
         store.STORE_PATH = Path(tmp) / "clozzz_routines.json"
+        studio.STUDIO_PATH = Path(tmp) / "clozzz_studio.json"
+        studio._STATE.update(
+            {"activeRoutineId": None, "poweredOff": False, "updatedAt": None}
+        )
+        os.environ.pop("CLOZZZ_LIVE_TOKEN", None)
+        os.environ.pop("CLOZZZ_OVERLAY_PASSWORD", None)
         try:
             # 1) Fresh seed must never include Demo Smoke
             cat = store.get_catalog()
@@ -61,13 +76,61 @@ def main() -> None:
             assert [r["id"] for r in restored["routines"]] == [target_id]
             assert target_id.lower() not in restored["deletedIds"]
 
-            # 6) Corrupt store backs up before re-seeding
+            # 6) Rolling .bak preserves prior valid catalog; corrupt/invalid store
+            #    fails loudly without ever overwriting live data with seeds
+            bak_file = store.backup_path()
+            assert bak_file.is_file(), "expected rolling .bak after prior writes"
+            bak_before_corrupt = bak_file.read_text(encoding="utf-8")
+            bak_parsed = json.loads(bak_before_corrupt)
+            assert bak_parsed["routines"] == [], bak_parsed
+
+            live_snapshot_text = store.STORE_PATH.read_text(encoding="utf-8")
+
+            # 6a) Corrupt JSON on disk fails loudly and leaves both store and .bak intact
             store.STORE_PATH.write_text("{corrupt json", encoding="utf-8")
-            recovered = store.get_catalog()
-            assert len(recovered["routines"]) >= 1
-            backups = list(Path(tmp).glob("clozzz_routines.corrupt.*.json"))
-            assert len(backups) == 1, backups
-            assert backups[0].read_text(encoding="utf-8") == "{corrupt json"
+            failed = False
+            try:
+                store.get_catalog()
+            except store.StoreReadError:
+                failed = True
+            assert failed, "corrupt JSON must raise StoreReadError"
+            assert store.STORE_PATH.read_text(encoding="utf-8") == "{corrupt json"
+            assert bak_file.read_text(encoding="utf-8") == bak_before_corrupt
+
+            # 6b) Valid JSON that fails schema validation also fails loudly (no silent re-seed)
+            bad_schema_text = json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "routines": [
+                        {
+                            "id": "r1",
+                            "name": "r1-bad",
+                            "title": "Missing Segments",
+                            "segments": [],
+                        }
+                    ],
+                    "deletedIds": ["demo"],
+                }
+            )
+            store.STORE_PATH.write_text(bad_schema_text, encoding="utf-8")
+            schema_failed = False
+            try:
+                store.get_catalog()
+            except store.StoreReadError:
+                schema_failed = True
+            assert schema_failed, "schema-invalid store must raise StoreReadError"
+            assert store.STORE_PATH.read_text(encoding="utf-8") == bad_schema_text
+            assert bak_file.read_text(encoding="utf-8") == bak_before_corrupt
+
+            # 6c) Explicit save_catalog over an invalid file does NOT clobber valid .bak
+            restored_payload = json.loads(live_snapshot_text)
+            store.save_catalog(restored_payload)
+            assert bak_file.read_text(encoding="utf-8") == bak_before_corrupt
+
+            # 6d) Subsequent valid mutation rolls .bak forward to the prior valid catalog
+            prior_valid_text = store.STORE_PATH.read_text(encoding="utf-8")
+            store.upsert_routine({**custom, "title": "Custom Return v2"})
+            assert bak_file.read_text(encoding="utf-8") == prior_valid_text
 
             # Verify valid JSON written to disk
             disk = json.loads(store.STORE_PATH.read_text(encoding="utf-8"))
@@ -270,11 +333,87 @@ def main() -> None:
                 except ValueError:
                     threw = True
                 assert threw, f"expected ValueError for {bad_layout}"
+
+            # 13) HTTP auth on catalog write/delete routes + open GET + 500 on corrupt store
+            test_app = FastAPI()
+            test_app.include_router(router.router)
+            client = TestClient(test_app, raise_server_exceptions=False)
+
+            os.environ["CLOZZZ_LIVE_TOKEN"] = "test-secret-token"
+            auth_headers = {"X-Clozzz-Live-Token": "test-secret-token"}
+            wrong_headers = {"X-Clozzz-Live-Token": "wrong-token"}
+
+            # GET remains open for OBS overlay/display
+            get_res = client.get("/clozzz/routines")
+            assert get_res.status_code == 200, get_res.text
+            cur_cat = get_res.json()
+            cur_ids = [r["id"] for r in cur_cat["routines"]]
+            assert len(cur_ids) >= 2
+
+            # All 4 mutating catalog routes reject missing or wrong token with 401
+            sample_new = {
+                "id": "r300",
+                "name": "r300-authed",
+                "title": "Authed Routine",
+                "routineId": "R300",
+                "space": ["Bed"],
+                "description": "",
+                "segments": [{"id": "s1", "label": "Breathe", "durationSec": 45}],
+            }
+            for headers in ({}, wrong_headers):
+                assert client.put("/clozzz/routines", json=cur_cat, headers=headers).status_code == 401
+                assert client.put("/clozzz/routines/r300", json=sample_new, headers=headers).status_code == 401
+                assert client.put("/clozzz/routines/order", json={"ids": cur_ids}, headers=headers).status_code == 401
+                assert client.delete(f"/clozzz/routines/{cur_ids[0]}", headers=headers).status_code == 401
+
+            # With valid token, all 4 succeed and studio writes stay in temp dir
+            studio.set_channel(cur_ids[0])
+            assert client.put("/clozzz/routines/r300", json=sample_new, headers=auth_headers).status_code == 200
+            reordered = ["r300", *cur_ids]
+            assert client.put("/clozzz/routines/order", json={"ids": reordered}, headers=auth_headers).status_code == 200
+            del_res = client.delete("/clozzz/routines/r300", headers=auth_headers)
+            assert del_res.status_code == 200, del_res.text
+            assert client.put("/clozzz/routines", json=del_res.json(), headers=auth_headers).status_code == 200
+            # Bearer Authorization header also accepted
+            bearer_res = client.put(
+                "/clozzz/routines/r300",
+                json=sample_new,
+                headers={"Authorization": "Bearer test-secret-token"},
+            )
+            assert bearer_res.status_code == 200, bearer_res.text
+            # Deleting active studio channel clears it inside temp studio file
+            studio.set_channel("r300")
+            assert client.delete("/clozzz/routines/r300", headers=auth_headers).status_code == 200
+            assert studio.get_channel()["activeRoutineId"] is None
+
+            # Corrupt store surfaces HTTP 500 (never 400 and never silently re-seeds)
+            store.STORE_PATH.write_text("{corrupt", encoding="utf-8")
+            assert client.get("/clozzz/routines").status_code == 500
+            assert (
+                client.put("/clozzz/routines/r300", json=sample_new, headers=auth_headers).status_code
+                == 500
+            )
+            assert store.STORE_PATH.read_text(encoding="utf-8") == "{corrupt"
+
+            if not studio_existed_before:
+                assert not orig_studio_path.exists(), (
+                    f"router tests must never touch local studio file: {orig_studio_path}"
+                )
         finally:
             live._RUNS.clear()
+            studio._STATE.update(orig_studio_state)
             store.STORE_PATH = orig_path
+            studio.STUDIO_PATH = orig_studio_path
+            if orig_live_token is None:
+                os.environ.pop("CLOZZZ_LIVE_TOKEN", None)
+            else:
+                os.environ["CLOZZZ_LIVE_TOKEN"] = orig_live_token
+            if orig_overlay_pw is None:
+                os.environ.pop("CLOZZZ_OVERLAY_PASSWORD", None)
+            else:
+                os.environ["CLOZZZ_OVERLAY_PASSWORD"] = orig_overlay_pw
 
-    print("ok: store persistence, tombstones, sibling insertion & exerciseLayout")
+    print("ok: store persistence, tombstones, rolling .bak, fail-loudly, auth & studio isolation")
 
 
 if __name__ == "__main__":

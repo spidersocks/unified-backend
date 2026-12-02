@@ -42,8 +42,8 @@ def _require_live_token(
     expected = live.expected_live_token()
     if expected is None:
         return
-    provided = (x_clozzz_live_token or "").strip()
-    if not provided and authorization:
+    provided = x_clozzz_live_token.strip() if isinstance(x_clozzz_live_token, str) else ""
+    if not provided and isinstance(authorization, str) and authorization.strip():
         auth = authorization.strip()
         if auth.lower().startswith("bearer "):
             provided = auth[7:].strip()
@@ -68,7 +68,12 @@ def get_routine(key: str) -> dict[str, Any]:
 
 
 @router.put("/routines")
-def put_catalog(body: dict[str, Any]) -> dict[str, Any]:
+def put_catalog(
+    body: dict[str, Any],
+    x_clozzz_live_token: str | None = Header(default=None, alias="X-Clozzz-Live-Token"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_live_token(x_clozzz_live_token, authorization)
     try:
         catalog = store.save_catalog(body)
     except ValueError as e:
@@ -78,7 +83,12 @@ def put_catalog(body: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.put("/routines/order")
-def put_order(body: OrderBody) -> dict[str, Any]:
+def put_order(
+    body: OrderBody,
+    x_clozzz_live_token: str | None = Header(default=None, alias="X-Clozzz-Live-Token"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_live_token(x_clozzz_live_token, authorization)
     try:
         return store.reorder_routines(body.ids)
     except ValueError as e:
@@ -90,7 +100,10 @@ def put_routine(
     key: str,
     body: dict[str, Any],
     after: str | None = None,
+    x_clozzz_live_token: str | None = Header(default=None, alias="X-Clozzz-Live-Token"),
+    authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _require_live_token(x_clozzz_live_token, authorization)
     payload = dict(body)
     after_id = after if after is not None else payload.pop("insertAfter", None)
     if "id" not in payload:
@@ -105,7 +118,12 @@ def put_routine(
 
 
 @router.delete("/routines/{key}")
-def remove_routine(key: str) -> dict[str, Any]:
+def remove_routine(
+    key: str,
+    x_clozzz_live_token: str | None = Header(default=None, alias="X-Clozzz-Live-Token"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_live_token(x_clozzz_live_token, authorization)
     try:
         catalog = store.delete_routine(key)
     except KeyError as e:

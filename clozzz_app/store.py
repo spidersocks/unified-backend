@@ -294,8 +294,40 @@ def _normalize_catalog(data: dict[str, Any], *, stamp: bool = False) -> dict[str
     return out
 
 
+class StoreReadError(RuntimeError):
+    """Raised when an existing catalog file cannot be read, parsed, or validated."""
+
+
+def backup_path() -> Path:
+    return STORE_PATH.with_name(f"{STORE_PATH.name}.bak")
+
+
+def _write_rolling_backup() -> None:
+    """Atomically save the prior valid catalog to `<store>.bak` before replacement."""
+    if not STORE_PATH.is_file():
+        return
+    try:
+        prior_bytes = STORE_PATH.read_bytes()
+        prior_raw = json.loads(prior_bytes.decode("utf-8"))
+        _normalize_catalog(prior_raw)
+    except Exception as e:
+        print(
+            f"[CLOZZZ] Skipping rolling .bak update because existing store is invalid: {e}",
+            flush=True,
+        )
+        return
+    bak = backup_path()
+    bak_tmp = STORE_PATH.with_name(f"{STORE_PATH.name}.bak.tmp")
+    with bak_tmp.open("wb") as fh:
+        fh.write(prior_bytes)
+        fh.flush()
+        os.fsync(fh.fileno())
+    bak_tmp.replace(bak)
+
+
 def _write_catalog(catalog: dict[str, Any]) -> None:
     STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _write_rolling_backup()
     tmp = STORE_PATH.with_suffix(".tmp")
     payload = json.dumps(catalog, ensure_ascii=False, indent=2) + "\n"
     with tmp.open("w", encoding="utf-8") as fh:
@@ -322,21 +354,19 @@ def _read_existing_deleted_ids() -> set[str]:
 
 
 def _read_or_seed() -> dict[str, Any]:
-    if STORE_PATH.is_file():
-        try:
-            raw = json.loads(STORE_PATH.read_text(encoding="utf-8"))
-            return _normalize_catalog(raw)
-        except Exception as e:
-            print(f"[CLOZZZ] Failed to read store, backing up and re-seeding: {e}", flush=True)
-            try:
-                ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                backup = STORE_PATH.with_name(f"{STORE_PATH.stem}.corrupt.{ts}.json")
-                backup.write_bytes(STORE_PATH.read_bytes())
-            except Exception as backup_err:
-                print(f"[CLOZZZ] Could not back up corrupt store: {backup_err}", flush=True)
-    catalog = _load_seed()
-    _write_catalog(catalog)
-    return catalog
+    if not STORE_PATH.exists() and not STORE_PATH.is_symlink():
+        catalog = _load_seed()
+        _write_catalog(catalog)
+        return catalog
+    try:
+        raw = json.loads(STORE_PATH.read_text(encoding="utf-8"))
+        return _normalize_catalog(raw)
+    except Exception as e:
+        print(
+            f"[CLOZZZ] Refusing to overwrite existing store at {STORE_PATH}: {e}",
+            flush=True,
+        )
+        raise StoreReadError(f"Failed to load routine catalog: {e}") from e
 
 
 def get_catalog() -> dict[str, Any]:
