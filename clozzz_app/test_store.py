@@ -6,7 +6,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from clozzz_app import router, store
+from clozzz_app import live, router, store
 
 
 def main() -> None:
@@ -132,10 +132,149 @@ def main() -> None:
             )
             mid_idx = [r["id"] for r in after_middle["routines"]].index(base_ids[1])
             assert after_middle["routines"][mid_idx + 1]["id"] == "r101"
+
+            # 9) Flat routines omit exerciseLayout completely
+            flat_saved = store.find_routine(store.get_catalog(), "r101")
+            assert flat_saved is not None
+            assert "exerciseLayout" not in flat_saved
+
+            # 10) Segmented routine persists exerciseLayout, allows empty segments,
+            #     prunes duplicates/orphans, appends unreferenced exercises, and
+            #     syncs flat segments[] to depth-first traversal order
+            seg_routine = {
+                "id": "r200",
+                "name": "r200-segmented",
+                "title": "Segmented Flow",
+                "routineId": "R200",
+                "space": ["Floor mat"],
+                "description": "Mixed segments + ungrouped.",
+                "segments": [
+                    {"id": "e1", "label": "March", "durationSec": 45},
+                    {"id": "e2", "label": "Squats", "durationSec": 60},
+                    {"id": "e3", "label": "Bridge", "durationSec": 50},
+                    {"id": "e4", "label": "Breath", "durationSec": 40},
+                    {"id": "e5", "label": "Unreferenced tail", "durationSec": 30},
+                ],
+                "exerciseLayout": [
+                    {
+                        "type": "segment",
+                        "id": "grp-standing",
+                        "title": "  Standing  ",
+                        "exerciseIds": ["e2", "e1", "orphan-999"],
+                    },
+                    {
+                        "type": "segment",
+                        "id": "grp-empty",
+                        "title": "Face-down",
+                        "exerciseIds": [],
+                    },
+                    {"type": "exercise", "id": "e4"},
+                    {
+                        "type": "segment",
+                        "id": "grp-floor",
+                        "title": "Floor (face-up)",
+                        "exerciseIds": ["e1", "e3", "e3"],
+                    },
+                ],
+            }
+            saved_seg_cat = store.upsert_routine(seg_routine)
+            saved_seg = store.find_routine(saved_seg_cat, "r200")
+            assert saved_seg is not None
+            assert [s["id"] for s in saved_seg["segments"]] == [
+                "e2",
+                "e1",
+                "e4",
+                "e3",
+                "e5",
+            ], saved_seg["segments"]
+            assert saved_seg["exerciseLayout"] == [
+                {
+                    "type": "segment",
+                    "id": "grp-standing",
+                    "title": "Standing",
+                    "exerciseIds": ["e2", "e1"],
+                },
+                {
+                    "type": "segment",
+                    "id": "grp-empty",
+                    "title": "Face-down",
+                    "exerciseIds": [],
+                },
+                {"type": "exercise", "id": "e4"},
+                {
+                    "type": "segment",
+                    "id": "grp-floor",
+                    "title": "Floor (face-up)",
+                    "exerciseIds": ["e3"],
+                },
+                {"type": "exercise", "id": "e5"},
+            ], saved_seg["exerciseLayout"]
+
+            # Persists on disk and live.py plays back in exact depth-first order
+            reloaded_seg = store.find_routine(store.get_catalog(), "r200")
+            assert reloaded_seg == saved_seg
+            live._RUNS.clear()
+            armed = live.get_or_arm("r200")
+            assert [s["id"] for s in armed["segments"]] == [
+                "e2",
+                "e1",
+                "e4",
+                "e3",
+                "e5",
+            ]
+            assert armed["currentLabel"] == "Squats"
+            live._RUNS.clear()
+
+            # 11) Removing/ungrouping all segment groups drops exerciseLayout cleanly
+            ungrouped = {
+                **saved_seg,
+                "exerciseLayout": [
+                    {"type": "exercise", "id": "e5"},
+                    {"type": "exercise", "id": "e2"},
+                    {"type": "exercise", "id": "e1"},
+                    {"type": "exercise", "id": "e4"},
+                    {"type": "exercise", "id": "e3"},
+                ],
+            }
+            saved_flat_cat = store.upsert_routine(ungrouped)
+            saved_flat = store.find_routine(saved_flat_cat, "r200")
+            assert saved_flat is not None
+            assert "exerciseLayout" not in saved_flat
+            assert [s["id"] for s in saved_flat["segments"]] == [
+                "e5",
+                "e2",
+                "e1",
+                "e4",
+                "e3",
+            ]
+
+            # 12) Segment title validation (required + 30-char cap) & duplicate group id
+            for bad_layout in (
+                [{"type": "segment", "id": "grp-1", "title": "   ", "exerciseIds": ["e1"]}],
+                [
+                    {
+                        "type": "segment",
+                        "id": "grp-1",
+                        "title": "A" * 31,
+                        "exerciseIds": ["e1"],
+                    }
+                ],
+                [
+                    {"type": "segment", "id": "grp-dup", "title": "One", "exerciseIds": []},
+                    {"type": "segment", "id": "GRP-DUP", "title": "Two", "exerciseIds": []},
+                ],
+            ):
+                threw = False
+                try:
+                    store.upsert_routine({**saved_flat, "exerciseLayout": bad_layout})
+                except ValueError:
+                    threw = True
+                assert threw, f"expected ValueError for {bad_layout}"
         finally:
+            live._RUNS.clear()
             store.STORE_PATH = orig_path
 
-    print("ok: store persistence, tombstones & sibling-after-source insertion")
+    print("ok: store persistence, tombstones, sibling insertion & exerciseLayout")
 
 
 if __name__ == "__main__":

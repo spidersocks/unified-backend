@@ -61,6 +61,90 @@ def _strip_cue(obj: Any) -> Any:
 
 
 SPACE_OPTIONS = ("Floor mat", "Bed", "Others")
+MAX_SEGMENT_TITLE_LENGTH = 30
+
+
+def _normalize_exercise_layout(
+    raw_layout: Any,
+    segments: list[dict[str, Any]],
+    rid: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
+    """Normalize optional 1-level segment groups and sync flat segments order."""
+    if raw_layout is None:
+        return segments, None
+    if not isinstance(raw_layout, list):
+        raise ValueError(f"routine {rid} exerciseLayout must be a list")
+    if not raw_layout:
+        return segments, None
+
+    by_id_lower = {seg["id"].lower(): seg for seg in segments}
+    seen_group_ids: set[str] = set()
+    seen_ex_ids: set[str] = set()
+    layout: list[dict[str, Any]] = []
+
+    for idx, node in enumerate(raw_layout):
+        if not isinstance(node, dict):
+            raise ValueError(f"routine {rid} exerciseLayout[{idx}] must be an object")
+        node_type = str(node.get("type") or "").strip().lower()
+        if node_type == "segment":
+            gid = str(node.get("id") or "").strip()
+            gtitle = str(node.get("title") or "").strip()
+            if not gid:
+                raise ValueError(f"routine {rid} exerciseLayout[{idx}] segment needs id")
+            if not gtitle:
+                raise ValueError(f"routine {rid} exerciseLayout[{idx}] segment needs title")
+            if len(gtitle) > MAX_SEGMENT_TITLE_LENGTH:
+                raise ValueError(
+                    f"routine {rid} segment title exceeds {MAX_SEGMENT_TITLE_LENGTH} chars"
+                )
+            gid_key = gid.lower()
+            if gid_key in seen_group_ids:
+                raise ValueError(f"routine {rid} duplicate segment group id: {gid}")
+            seen_group_ids.add(gid_key)
+
+            raw_ex_ids = node.get("exerciseIds")
+            ex_ids: list[str] = []
+            if isinstance(raw_ex_ids, list):
+                for raw_id in raw_ex_ids:
+                    ex_key = str(raw_id or "").strip().lower()
+                    if ex_key in by_id_lower and ex_key not in seen_ex_ids:
+                        seen_ex_ids.add(ex_key)
+                        ex_ids.append(by_id_lower[ex_key]["id"])
+            layout.append(
+                {
+                    "type": "segment",
+                    "id": gid,
+                    "title": gtitle,
+                    "exerciseIds": ex_ids,
+                }
+            )
+        elif node_type == "exercise":
+            ex_key = str(node.get("id") or "").strip().lower()
+            if ex_key in by_id_lower and ex_key not in seen_ex_ids:
+                seen_ex_ids.add(ex_key)
+                layout.append({"type": "exercise", "id": by_id_lower[ex_key]["id"]})
+        else:
+            raise ValueError(
+                f"routine {rid} exerciseLayout[{idx}] invalid type: {node_type!r}"
+            )
+
+    for seg in segments:
+        ex_key = seg["id"].lower()
+        if ex_key not in seen_ex_ids:
+            seen_ex_ids.add(ex_key)
+            layout.append({"type": "exercise", "id": seg["id"]})
+
+    ordered_segments: list[dict[str, Any]] = []
+    for node in layout:
+        if node["type"] == "segment":
+            for ex_id in node["exerciseIds"]:
+                ordered_segments.append(by_id_lower[ex_id.lower()])
+        else:
+            ordered_segments.append(by_id_lower[node["id"].lower()])
+
+    if not any(node["type"] == "segment" for node in layout):
+        return ordered_segments, None
+    return ordered_segments, layout
 
 
 def _normalize_space(raw: Any) -> list[str]:
@@ -169,6 +253,10 @@ def _normalize_catalog(data: dict[str, Any], *, stamp: bool = False) -> dict[str
         scope_raw = str(routine.get("musicScope") or "routine").strip().lower()
         music_scope = "session" if scope_raw == "session" else "routine"
 
+        segments, exercise_layout = _normalize_exercise_layout(
+            routine.get("exerciseLayout"), segments, rid
+        )
+
         space = _normalize_space(routine.get("space"))
 
         item = {
@@ -189,6 +277,8 @@ def _normalize_catalog(data: dict[str, Any], *, stamp: bool = False) -> dict[str
             "segments": segments,
             "updatedAt": str(existing_updated) if existing_updated else _utc_now(),
         }
+        if exercise_layout is not None:
+            item["exerciseLayout"] = exercise_layout
         normalized.append(item)
 
     deleted_ids = _normalize_deleted_ids(cleaned.get("deletedIds"), ids)
