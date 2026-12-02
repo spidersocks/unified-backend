@@ -1,0 +1,31 @@
+---
+description: Never destroy the Fly unified_data volume — it holds durable plaza and app state
+alwaysApply: true
+---
+
+# Fly volume: `unified_data`
+
+The Fly app `unified-backend` mounts volume **`unified_data`** at **`/data`**.
+
+That volume holds durable state shared by multiple apps (visitor counter, playlist cache, and anything else written under `/data`). **Losing the volume resets that state permanently.**
+
+## Do not
+
+- `fly volumes destroy` (any volume attached to `unified-backend`)
+- Recreate / replace `unified_data` as part of “reset”, “clean deploy”, or troubleshooting
+- Suggest destroying the volume to fix a bad deploy, stuck machine, or missing file
+
+## Do instead
+
+- Redeploy with `fly deploy` (keeps the volume)
+- Restart or replace **machines** only; leave volumes alone
+- If a file under `/data` is missing or wrong, **rewrite that file** (e.g. seed `/data/plaza_visitors.json`) — do not recreate the volume
+- If unsure whether a volume is safe to touch, **stop and ask** the user
+
+## Quick check
+
+```bash
+fly volumes list -a unified-backend
+```
+
+If `unified_data` exists and is attached, preserve it.
