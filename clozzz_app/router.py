@@ -114,8 +114,13 @@ def remove_routine(key: str) -> dict[str, Any]:
 
 
 @router.post("/routines/seed")
-def seed_routines() -> dict[str, Any]:
-    return store.reset_to_seed()
+def seed_routines(
+    includeDeleted: bool = False,
+    x_clozzz_live_token: str | None = Header(default=None, alias="X-Clozzz-Live-Token"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_live_token(x_clozzz_live_token, authorization)
+    return store.reset_to_seed(include_deleted=includeDeleted)
 
 
 @router.get("/studio")

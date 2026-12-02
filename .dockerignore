@@ -23,6 +23,9 @@ __pycache__/
 tmp/
 temp/
 
+# Never bake local runtime state into container images (Fly mounts /data)
+data/
+
 # NEW RULE: Ignore the data folder contents, but keep the runtime info JSON
 # Use the wildcard form so the negation below can re-include the single file.
 dialogflow_app/data/*

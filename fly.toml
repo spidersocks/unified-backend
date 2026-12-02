@@ -4,6 +4,15 @@ primary_region = 'nrt'
 
 [build]
 
+[env]
+  CLOZZZ_ROUTINES_PATH = "/data/clozzz_routines.json"
+  CLOZZZ_STUDIO_PATH = "/data/clozzz_studio.json"
+  PLAZA_COUNTER_PATH = "/data/plaza_visitors.json"
+
+[mounts]
+  source = "unified_data"
+  destination = "/data"
+
 [processes]
   web = "/app/.venv/bin/gunicorn -w 1 -k uvicorn.workers.UvicornWorker --keep-alive 120 --timeout 180 --bind 0.0.0.0:8000 main:app"
 

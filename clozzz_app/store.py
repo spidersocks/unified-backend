@@ -25,8 +25,30 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _load_seed() -> dict[str, Any]:
+def _normalize_deleted_ids(raw: Any, active_ids: set[str]) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: set[str] = set()
+    for item in raw:
+        key = str(item or "").strip().lower()
+        if key and key not in active_ids:
+            out.add(key)
+    return sorted(out)
+
+
+def _load_seed(exclude_ids: set[str] | None = None) -> dict[str, Any]:
     raw = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+    excluded = {str(x).strip().lower() for x in (exclude_ids or set()) if str(x).strip()}
+    if excluded and isinstance(raw.get("routines"), list):
+        raw = {
+            **raw,
+            "routines": [
+                r
+                for r in raw["routines"]
+                if str(r.get("id") or "").strip().lower() not in excluded
+            ],
+            "deletedIds": sorted(excluded),
+        }
     return _normalize_catalog(raw, stamp=True)
 
 
@@ -169,10 +191,13 @@ def _normalize_catalog(data: dict[str, Any], *, stamp: bool = False) -> dict[str
         }
         normalized.append(item)
 
+    deleted_ids = _normalize_deleted_ids(cleaned.get("deletedIds"), ids)
+
     out = {
         "schemaVersion": int(cleaned.get("schemaVersion") or 1),
         "updatedAt": cleaned.get("updatedAt") or _utc_now(),
         "routines": normalized,
+        "deletedIds": deleted_ids,
     }
     if stamp:
         out["updatedAt"] = _utc_now()
@@ -182,8 +207,28 @@ def _normalize_catalog(data: dict[str, Any], *, stamp: bool = False) -> dict[str
 def _write_catalog(catalog: dict[str, Any]) -> None:
     STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = STORE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    payload = json.dumps(catalog, ensure_ascii=False, indent=2) + "\n"
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
     tmp.replace(STORE_PATH)
+
+
+def _read_existing_deleted_ids() -> set[str]:
+    if not STORE_PATH.is_file():
+        return set()
+    try:
+        raw = json.loads(STORE_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("deletedIds"), list):
+            return {
+                str(x).strip().lower()
+                for x in raw["deletedIds"]
+                if str(x).strip()
+            }
+    except Exception:
+        return set()
+    return set()
 
 
 def _read_or_seed() -> dict[str, Any]:
@@ -192,7 +237,13 @@ def _read_or_seed() -> dict[str, Any]:
             raw = json.loads(STORE_PATH.read_text(encoding="utf-8"))
             return _normalize_catalog(raw)
         except Exception as e:
-            print(f"[CLOZZZ] Failed to read store, re-seeding: {e}", flush=True)
+            print(f"[CLOZZZ] Failed to read store, backing up and re-seeding: {e}", flush=True)
+            try:
+                ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                backup = STORE_PATH.with_name(f"{STORE_PATH.stem}.corrupt.{ts}.json")
+                backup.write_bytes(STORE_PATH.read_bytes())
+            except Exception as backup_err:
+                print(f"[CLOZZZ] Could not back up corrupt store: {backup_err}", flush=True)
     catalog = _load_seed()
     _write_catalog(catalog)
     return catalog
@@ -205,14 +256,38 @@ def get_catalog() -> dict[str, Any]:
 
 def save_catalog(data: dict[str, Any]) -> dict[str, Any]:
     with _LOCK:
-        catalog = _normalize_catalog(data, stamp=True)
+        prev_deleted = _read_existing_deleted_ids()
+        prev_ids: set[str] = set()
+        if STORE_PATH.is_file():
+            try:
+                prev_raw = json.loads(STORE_PATH.read_text(encoding="utf-8"))
+                prev_ids = {
+                    str(r.get("id") or "").strip().lower()
+                    for r in (prev_raw.get("routines") or [])
+                    if isinstance(r, dict) and str(r.get("id") or "").strip()
+                }
+            except Exception:
+                prev_ids = set()
+
+        incoming = dict(data) if isinstance(data, dict) else {}
+        if "deletedIds" not in incoming:
+            next_ids = {
+                str(r.get("id") or "").strip().lower()
+                for r in (incoming.get("routines") or [])
+                if isinstance(r, dict) and str(r.get("id") or "").strip()
+            }
+            removed = prev_ids - next_ids
+            incoming["deletedIds"] = sorted(prev_deleted | removed)
+
+        catalog = _normalize_catalog(incoming, stamp=True)
         _write_catalog(catalog)
         return copy.deepcopy(catalog)
 
 
-def reset_to_seed() -> dict[str, Any]:
+def reset_to_seed(*, include_deleted: bool = False) -> dict[str, Any]:
     with _LOCK:
-        catalog = _load_seed()
+        exclude = set() if include_deleted else _read_existing_deleted_ids()
+        catalog = _load_seed(exclude_ids=exclude)
         _write_catalog(catalog)
         return copy.deepcopy(catalog)
 
@@ -254,7 +329,11 @@ def upsert_routine(routine: dict[str, Any]) -> dict[str, Any]:
         else:
             routines[idx] = incoming
 
+        incoming_key = incoming["id"].lower()
         catalog["routines"] = routines
+        catalog["deletedIds"] = sorted(
+            d for d in (catalog.get("deletedIds") or []) if d != incoming_key
+        )
         catalog["updatedAt"] = _utc_now()
         _write_catalog(catalog)
         return copy.deepcopy(catalog)
@@ -263,14 +342,20 @@ def upsert_routine(routine: dict[str, Any]) -> dict[str, Any]:
 def delete_routine(key: str) -> dict[str, Any]:
     with _LOCK:
         catalog = _read_or_seed()
-        before = len(catalog["routines"])
-        catalog["routines"] = [
-            r
-            for r in catalog["routines"]
-            if r["id"].lower() != key.lower() and r["name"].lower() != key.lower()
-        ]
-        if len(catalog["routines"]) == before:
+        needle = key.strip().lower()
+        kept: list[dict[str, Any]] = []
+        removed_ids: list[str] = []
+        for r in catalog["routines"]:
+            if r["id"].lower() == needle or r["name"].lower() == needle:
+                removed_ids.append(r["id"].lower())
+            else:
+                kept.append(r)
+        if not removed_ids:
             raise KeyError(key)
+        catalog["routines"] = kept
+        catalog["deletedIds"] = sorted(
+            set(catalog.get("deletedIds") or []) | set(removed_ids)
+        )
         catalog["updatedAt"] = _utc_now()
         _write_catalog(catalog)
         return copy.deepcopy(catalog)

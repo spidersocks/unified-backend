@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
+import tempfile
 
 from clozzz_app import live, store
 
@@ -19,6 +21,9 @@ def _set_routine_flags(key: str, **flags: object) -> dict:
 
 def main() -> None:
     live._RUNS.clear()
+    orig_store_path = store.STORE_PATH
+    tmpdir = tempfile.TemporaryDirectory()
+    store.STORE_PATH = Path(tmpdir.name) / "clozzz_routines.json"
     catalog = store.get_catalog()
     key = catalog["routines"][0]["id"]
     original = deepcopy(store.find_routine(catalog, key))
@@ -289,9 +294,10 @@ def main() -> None:
         assert normalized3["routines"][0]["musicEnabled"] is False
         assert normalized3["routines"][0]["musicScope"] == "routine"
     finally:
-        # Restore original routine JSON so local store stays clean
-        store.upsert_routine(original)
+        # Restore original store path + clean temp dir so local data/ is untouched
         live._RUNS.clear()
+        store.STORE_PATH = orig_store_path
+        tmpdir.cleanup()
 
     print("ok", key)
 

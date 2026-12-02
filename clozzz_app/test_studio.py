@@ -2,10 +2,29 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import tempfile
+
 from clozzz_app import studio, store
 
 
 def main() -> None:
+    orig_store_path = store.STORE_PATH
+    orig_studio_path = studio.STUDIO_PATH
+    tmpdir = tempfile.TemporaryDirectory()
+    store.STORE_PATH = Path(tmpdir.name) / "clozzz_routines.json"
+    studio.STUDIO_PATH = Path(tmpdir.name) / "clozzz_studio.json"
+    studio._STATE.update({"activeRoutineId": None, "poweredOff": False, "updatedAt": None})
+    try:
+        _run()
+    finally:
+        studio._STATE.update({"activeRoutineId": None, "poweredOff": False, "updatedAt": None})
+        store.STORE_PATH = orig_store_path
+        studio.STUDIO_PATH = orig_studio_path
+        tmpdir.cleanup()
+
+
+def _run() -> None:
     catalog = store.get_catalog()
     assert catalog["routines"], "catalog empty"
     key = catalog["routines"][0]["id"]
