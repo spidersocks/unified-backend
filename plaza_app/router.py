@@ -1,4 +1,4 @@
-"""Visitor counter for seanfontaine.dev /home (Sean's Plaza)."""
+"""Visitor counter + Sean TV playlists for seanfontaine.dev."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import os
 import threading
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+
+from plaza_app.playlists import PLAYLISTS, get_channel_videos
 
 router = APIRouter(prefix="/plaza", tags=["Plaza"])
 
@@ -50,9 +52,17 @@ def _ensure_loaded() -> int:
     if _count is not None:
         return _count
     stored = _read_file()
-    _count = START_COUNT if stored is None else stored
     if stored is None:
+        print(
+            f"[PLAZA] WARNING: counter file missing or unreadable at {COUNTER_PATH}; "
+            f"seeding START_COUNT={START_COUNT}. If this followed a Fly volume recreate, "
+            f"restore the real count to /data/plaza_visitors.json (do not destroy unified_data).",
+            flush=True,
+        )
+        _count = START_COUNT
         _write_file(_count)
+    else:
+        _count = stored
     return _count
 
 
@@ -71,3 +81,12 @@ def record_visit():
         _count = current + 1
         _write_file(_count)
         return {"count": _count}
+
+
+@router.get("/videos/{channel}")
+def get_videos(channel: str):
+    """Live YouTube playlist items for Sean TV (sleep|run), cached ~24h on volume."""
+    key = channel.strip().lower()
+    if key not in PLAYLISTS:
+        raise HTTPException(status_code=404, detail="Unknown channel; use sleep or run")
+    return get_channel_videos(key)

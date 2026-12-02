@@ -18,9 +18,11 @@ This backend currently supports the following applications:
 4.  **Little Scholars WhatsApp AI Assistant**
     *   Provides parents at Little Scholars (Hong Kong) with fast, multilingual answers over WhatsApp about courses, class hours, policies, tuition, assignments, and admissions, using retrieval-augmented generation powered by Amazon Bedrock and a Markdown knowledge base.
 
-5.  **Sean's Plaza visitor counter** (`/plaza`)
-    *   `POST /plaza/visit` increments and returns `{ "count": N }` (starts at 900).
+5.  **Sean's Plaza** (`/plaza`)
+    *   `POST /plaza/visit` increments and returns `{ "count": N }` (seeds at 900 only if the volume file is missing).
     *   `GET /plaza/visitors` returns the current count without incrementing.
+    *   `GET /plaza/videos/{sleep|run}` returns live YouTube playlist items (cached ~24h on the Fly volume). Requires `YOUTUBE_API_KEY`.
+    *   Counter/playlist cache live on the `unified_data` volume at `/data` — do not destroy that volume on redeploy.
 
 ## Structure
 

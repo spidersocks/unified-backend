@@ -8,6 +8,7 @@ primary_region = 'nrt'
   CLOZZZ_ROUTINES_PATH = "/data/clozzz_routines.json"
   CLOZZZ_STUDIO_PATH = "/data/clozzz_studio.json"
   PLAZA_COUNTER_PATH = "/data/plaza_visitors.json"
+  PLAZA_PLAYLIST_CACHE_PATH = "/data/plaza_playlists.json"
 
 [mounts]
   source = "unified_data"
